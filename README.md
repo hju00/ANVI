@@ -346,6 +346,21 @@ cd [프로젝트 폴더명]
   </div>
 </details>
 
+<h3>📝 요구사항 명세서</h3>
+<details align="left">
+  <summary><strong>자세히</strong></summary>
+  <div align="center">
+
+  <a href="https://docs.google.com/document/d/1eDfUNbYEltd_nuE66w8C3KNoldye75jw/edit?usp=sharing&ouid=110954088495019042365&rtpof=true&sd=true" target="_blank">
+    <img src="public/images/requirements_spec_preview.png" alt="요구사항 명세서" width="80%" />
+  </a>
+
+  <br><br>
+  <sub>▲ 클릭하면 Google Docs에서 전체 문서를 볼 수 있습니다</sub>
+
+  </div>
+</details>
+
 ---
 
 ## 📄 라이선스
