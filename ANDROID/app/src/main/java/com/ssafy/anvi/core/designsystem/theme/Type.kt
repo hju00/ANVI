@@ -1,4 +1,4 @@
-package com.example.anvi.core.designsystem.theme
+package com.ssafy.anvi.core.designsystem.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle

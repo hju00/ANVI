@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.anvi"
+    namespace = "com.ssafy.anvi"
     compileSdk {
         version = release(36) {
             minorApiLevel = 1
@@ -12,7 +12,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.anvi"
+        applicationId = "com.ssafy.anvi"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

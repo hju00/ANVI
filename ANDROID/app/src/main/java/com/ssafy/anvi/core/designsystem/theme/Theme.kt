@@ -1,4 +1,4 @@
-package com.example.anvi.core.designsystem.theme
+package com.ssafy.anvi.core.designsystem.theme
 
 import android.app.Activity
 import android.os.Build

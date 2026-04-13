@@ -1,4 +1,4 @@
-package com.example.anvi.app
+package com.ssafy.anvi.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,7 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.example.anvi.core.designsystem.theme.ANVITheme
+import com.ssafy.anvi.core.designsystem.theme.ANVITheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

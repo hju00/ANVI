@@ -1,4 +1,4 @@
-package com.example.anvi
+package com.ssafy.anvi
 
 import org.junit.Test
 
