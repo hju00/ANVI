@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: app
+  profiles:
+    active: local
+    group:
+      local: local, secret
+
+server:
+  port: 9091
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui
+    operations-sorter: method
+    tags-sorter: alpha
+    display-request-duration: true

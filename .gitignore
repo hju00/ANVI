@@ -26,6 +26,9 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
+application-secret.yaml
+s301/
+
 # Keystore files
 *.jks
 *.keystore
