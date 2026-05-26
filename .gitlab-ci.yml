@@ -1,0 +1,338 @@
+# ====================================================
+# 🤖 Anvi - GitLab CI/CD 파이프라인 (Android 자동 빌드 + Firebase 배포)
+# [전제조건] GitLab > Settings > CI/CD > Variables 에 아래 값이 등록되어 있어야 합니다.
+#   - FIREBASE_TOKEN   : firebase login:ci 로 발급한 토큰
+#   - FIREBASE_APP_ID  : Firebase 콘솔에서 확인한 Android App ID
+# ====================================================
+
+image: reactnativecommunity/react-native-android:latest
+
+stages:
+  - build
+  - deploy
+  - server_build
+  - server_deploy
+  - server_verify
+
+# ── 서버 이미지 네이밍/태깅 규칙  ──────────────────────────────────────────────
+variables:
+  # Docker Hub private repo 1개
+  IMAGE_REPO: "$DOCKERHUB_USERNAME/anvi"
+  
+  # 공통 태그
+  IMAGE_TAG_SHA: "$CI_COMMIT_SHORT_SHA"
+  IMAGE_TAG_LATEST: "$CI_COMMIT_REF_SLUG-latest"
+
+  # app/web 태그 분리
+  APP_TAG_SHA: "app-$CI_COMMIT_SHORT_SHA"
+  APP_TAG_LATEST: "app-$CI_COMMIT_REF_SLUG-latest"
+  WEB_TAG_SHA: "web-$CI_COMMIT_SHORT_SHA"
+  WEB_TAG_LATEST: "web-$CI_COMMIT_REF_SLUG-latest"
+  FE_TAG_SHA: "fe-$CI_COMMIT_SHORT_SHA"
+  FE_TAG_LATEST: "fe-$CI_COMMIT_REF_SLUG-latest"
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+# ── 1단계 & 2단계 통합: APK 빌드 및 Firebase App Distribution 배포 ────────────────
+build_and_deploy_apk:
+  stage: build
+  tags:
+    - android
+  before_script:
+    # Firebase CLI 및 환경 사전 세팅
+    - apt-get update -qq && apt-get install -y -qq curl dirmngr apt-transport-https lsb-release ca-certificates
+    - curl -sL https://deb.nodesource.com/setup_18.x | bash -
+    - apt-get install -y -qq nodejs
+    - npm install -g firebase-tools --quiet
+    - chmod +x ANDROID/gradlew
+    # google-services.json 파일 생성 (GitLab 기밀 변수 사용)
+    - cp $GOOGLE_SERVICES_JSON ANDROID/app/google-services.json
+    # release keystore + 운영 BASE_URL + 서명 비밀번호를 local.properties 로 한 번에 주입.
+    # - apiBaseUrl: nginx 가 https://anvi.info → http://anvi-app:9091 로 라우팅
+    # - releaseStoreFile 외 3개: Android App Links 검증을 위해 release APK 가
+    #   anvi-release-key.jks 로 서명되어야 한다 (debug 서명 APK 는 assetlinks.json 의
+    #   SHA-256 과 다르므로 이메일→앱 자동 열기가 실패함).
+    # RELEASE_KEYSTORE 는 .jks 를 base64 인코딩한 텍스트를 담은 File 타입 변수.
+    - base64 -d $RELEASE_KEYSTORE > ANDROID/anvi-release-key.jks
+    - |
+      cat > ANDROID/local.properties <<EOF
+      apiBaseUrl=$API_BASE_URL
+      releaseStoreFile=$(pwd)/ANDROID/anvi-release-key.jks
+      releaseStorePassword=$RELEASE_STORE_PASSWORD
+      releaseKeyAlias=$RELEASE_KEY_ALIAS
+      releaseKeyPassword=$RELEASE_KEY_PASSWORD
+      EOF
+    # 버전 계산 — 브랜치별 베이스 + patch 분기.
+    #  release 브랜치 → versionName = "1.{minor}"      예: 1.1, 1.2, 1.3 ...
+    #                    minor = CI_PIPELINE_IID - RELEASE_PIPELINE_OFFSET
+    #  develop 브랜치 → versionName = "{base}.{patch}"  예: 1.1.0, 1.1.1, 1.1.2 ...
+    #                    base 는 직전 release 의 versionName ($DEVELOP_BASE_VERSION 변수)
+    #                    patch = CI_PIPELINE_IID - DEVELOP_PIPELINE_OFFSET
+    # GitLab Variables 등록 필요:
+    #  - RELEASE_PIPELINE_OFFSET   (release 첫 빌드 IID - 1)
+    #  - DEVELOP_BASE_VERSION      직전 release 의 versionName (예: "1.1")
+    #  - DEVELOP_PIPELINE_OFFSET   직전 release 빌드 시점의 PIPELINE_IID
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "release" ]; then
+        export APP_BASE_VERSION="1"
+        OFFSET=${RELEASE_PIPELINE_OFFSET:-0}
+        export APP_VERSION_PATCH=$((CI_PIPELINE_IID - OFFSET))
+      elif [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        export APP_BASE_VERSION="${DEVELOP_BASE_VERSION:-1.0}"
+        OFFSET=${DEVELOP_PIPELINE_OFFSET:-0}
+        export APP_VERSION_PATCH=$((CI_PIPELINE_IID - OFFSET))
+      else
+        export APP_BASE_VERSION="1.1"
+        export APP_VERSION_PATCH=$CI_PIPELINE_IID
+      fi
+    - echo "APP_BASE_VERSION=$APP_BASE_VERSION APP_VERSION_PATCH=$APP_VERSION_PATCH"
+  script:
+    # 1. Release APK 빌드 (anvi-release-key.jks 로 서명)
+    - cd ANDROID && ./gradlew assembleRelease
+    - cd ..
+
+    # 2. 빌드된 release APK 를 Firebase qa-team 테스터 그룹에 직행 배포
+    - |
+      firebase appdistribution:distribute ANDROID/app/build/outputs/apk/release/app-release.apk \
+        --app $FIREBASE_APP_ID \
+        --token $FIREBASE_TOKEN \
+        --groups "qa-team" \
+        --release-notes "📢 Release Notes: v$APP_BASE_VERSION.$APP_VERSION_PATCH ($BUILD_CHANNEL)
+        날짜: $(TZ='Asia/Seoul' date +'%Y. %m. %d')
+        작업자: Anvi Dev Team
+
+        🛠 변경 사항 (Changelog)
+        [$CI_COMMIT_SHORT_SHA] $CI_COMMIT_MESSAGE
+
+        🧪 테스트 가이드
+        - 기존 debug APK 설치되어 있으면 삭제 후 재설치 권장
+        - 이메일 링크 클릭 → 앱 자동 실행 확인 (Android App Links)
+        - 비정상 종료 발생 시 슬랙 #qa 채널로 logcat 첨부 신고
+
+        🔗 다운로드 및 관련 링크
+        - Install: Firebase App Distribution 알림 또는 본 메시지 상단 링크
+        - Issue Tracker: GitLab Issues (lab.ssafy.com/s14-final/S14P31S301)"
+  # release 브랜치 → v1.X     (정식 배포, minor 만 증가: 1.1 → 1.2 → 1.3 ...)
+  # develop 브랜치 → v{직전 release}.X  (예: 1.1.0 → 1.1.1 → 1.1.2 ...)
+  # APP_BASE_VERSION / APP_VERSION_PATCH 는 before_script 에서 동적으로 export.
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "release"'
+      variables:
+        BUILD_CHANNEL: "release"
+      changes:
+        - ANDROID/**/*
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      variables:
+        BUILD_CHANNEL: "develop"
+      changes:
+        - ANDROID/**/*
+
+
+# -------------------------------
+# 서버 공통 실행 환경 템플릿
+# -------------------------------
+.server_base:
+  image: docker:27-cli         # 서버 잡은 docker 명령이 필요해서 docker cli 이미지 사용
+  tags:
+    - infra                    # infra 러너에서만 실행
+  variables:
+    DOCKER_HOST: "unix:///var/run/docker.sock"
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - docker version
+    - test -n "$DOCKERHUB_USERNAME" || (echo "DOCKERHUB_USERNAME is empty"; exit 1)
+    - test -n "$DOCKERHUB_TOKEN" || (echo "DOCKERHUB_TOKEN is empty"; exit 1)
+    - test -n "$IMAGE_REPO" || (echo "IMAGE_REPO is empty"; exit 1)
+    - echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+# -------------------------------
+# FE 이미지 빌드 (MR + develop)
+# -------------------------------
+build_fe_image:
+  stage: server_build
+  extends: .server_base
+  script:
+    - docker build -f FE/Dockerfile -t "$IMAGE_REPO:$FE_TAG_SHA" -t "$IMAGE_REPO:$FE_TAG_LATEST" .
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "test" ] || [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        docker push "$IMAGE_REPO:$FE_TAG_SHA"
+        docker push "$IMAGE_REPO:$FE_TAG_LATEST"
+      else
+        echo "MR pipeline: build only, push skipped"
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "test" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop")'
+      changes:
+        - FE/**/*
+        - INFRA/nginx/fe/**/*
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - FE/**/*
+        - INFRA/nginx/fe/**/*
+    - when: never
+
+# -------------------------------
+# APP 이미지 빌드 (MR + develop)
+# -------------------------------
+build_app_image:
+  stage: server_build
+  extends: .server_base
+  script:
+    - docker build -t "$IMAGE_REPO:$APP_TAG_SHA" -t "$IMAGE_REPO:$APP_TAG_LATEST" BE/app
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "test" ] || [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        docker push "$IMAGE_REPO:$APP_TAG_SHA"
+        docker push "$IMAGE_REPO:$APP_TAG_LATEST"
+      else
+        echo "MR pipeline: build only, push skipped"
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "test" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop")'
+      changes:
+        - BE/app/**/*
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/app/**/*
+    - when: never
+
+
+# -------------------------------
+# WEB 이미지 빌드 (MR + develop)
+# -------------------------------
+build_web_image:
+  stage: server_build
+  extends: .server_base
+  script:
+    - docker build -t "$IMAGE_REPO:$WEB_TAG_SHA" -t "$IMAGE_REPO:$WEB_TAG_LATEST" BE/web
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "test" ] || [ "$CI_COMMIT_BRANCH" = "develop" ]; then
+        docker push "$IMAGE_REPO:$WEB_TAG_SHA"
+        docker push "$IMAGE_REPO:$WEB_TAG_LATEST"
+      else
+        echo "MR pipeline: build only, push skipped"
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "test" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop")'
+      changes:
+        - BE/web/**/*
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/web/**/*
+    - when: never
+
+# -------------------------------
+# FE 배포 (develop 전용)
+# -------------------------------
+deploy_fe:
+  stage: server_deploy
+  extends: .server_base
+  environment:
+    name: develop
+  needs: ["build_fe_image"]
+  script:
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_SHA" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml pull anvi-fe
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_SHA" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml up -d --no-deps anvi-fe
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - FE/**/*
+        - INFRA/nginx/fe/**/*
+    - when: never
+
+# -------------------------------
+# APP 배포 (develop 전용)
+# -------------------------------
+deploy_app:
+  stage: server_deploy
+  extends: .server_base
+  environment:
+    name: develop
+  needs: ["build_app_image"]   # app build 성공 후에만 deploy 가능
+  script:
+    # APP만 새 SHA로 배포, WEB은 latest 유지
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_SHA" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml pull anvi-app
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_SHA" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml up -d --no-deps anvi-app
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/app/**/*
+    - when: never
+
+
+# -------------------------------
+# WEB 배포 (develop 전용)
+# -------------------------------
+deploy_web:
+  stage: server_deploy
+  extends: .server_base
+  needs: ["build_web_image"]
+  environment:
+    name: develop
+  script:
+    # WEB만 새 SHA로 배포, APP은 latest 유지
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_SHA" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml pull anvi-web
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_SHA" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml up -d --no-deps anvi-web
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/web/**/*
+    - when: never
+
+
+# -------------------------------
+# FE 배포 검증 (develop 전용)
+# -------------------------------
+verify_fe_deploy:
+  stage: server_verify
+  extends: .server_base
+  needs: ["deploy_fe"]
+  environment:
+    name: develop
+  script:
+    - docker ps --filter "name=anvi-fe" --filter "status=running" --format '{{.Names}}'
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_SHA" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml ps
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - FE/**/*
+        - INFRA/nginx/fe/**/*
+    - when: never
+
+# -------------------------------
+# APP 배포 검증 (develop 전용)
+# -------------------------------
+verify_app_deploy:
+  stage: server_verify
+  extends: .server_base
+  needs: ["deploy_app"]
+  environment:
+    name: develop
+  script:
+    - docker ps --filter "name=anvi-app" --filter "status=running" --format '{{.Names}}'
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_SHA" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_LATEST" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml ps
+    # - curl -fsS "http://anvi.info/health" >/dev/null
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/app/**/*
+    - when: never
+
+
+# -------------------------------
+# WEB 배포 검증 (develop 전용)
+# -------------------------------
+verify_web_deploy:
+  stage: server_verify
+  extends: .server_base
+  needs: ["deploy_web"]
+  environment:
+    name: develop
+  script:
+    - docker ps --filter "name=anvi-web" --filter "status=running" --format '{{.Names}}'
+    - APP_IMAGE="$IMAGE_REPO:$APP_TAG_LATEST" WEB_IMAGE="$IMAGE_REPO:$WEB_TAG_SHA" FE_IMAGE="$IMAGE_REPO:$FE_TAG_LATEST" docker compose --env-file "$INFRA_ENV_FILE" -f INFRA/docker-compose.yml ps
+    # - curl -fsS "http://anvi.info/health" >/dev/null
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(test|develop)$/'
+      changes:
+        - BE/web/**/*
+    - when: never

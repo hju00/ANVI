@@ -26,6 +26,9 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
+application-secret.yaml
+s301/
+
 # Keystore files
 *.jks
 *.keystore
@@ -515,3 +518,20 @@ obj/
 !/gradle/wrapper/gradle-wrapper.jar
 
 # End of https://www.toptal.com/developers/gitignore/api/android,kotlin,java,visualstudiocode,intellij,androidstudio,python,gradle
+
+# Gemma4.md
+/Gemma4.md
+
+# .vscode
+.vscode
+
+# Local-only working notes
+.local/
+
+# 얼굴 인증 변환 작업 부산물 (코드는 tools/*.py 만 커밋, 산출물 자산은 ANDROID/app/src/main/assets/ 에 별도 배치)
+tools/onnx/
+tools/Pytorch_Retinaface/
+
+.claude/
+ANDROID/.tmp_docx_extract/
+ANDROID/package-lock.json
