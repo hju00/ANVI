@@ -1,0 +1,1 @@
+export { AnimatedNumberText } from './AnimatedNumberText';

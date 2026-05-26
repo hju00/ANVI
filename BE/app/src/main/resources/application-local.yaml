@@ -1,0 +1,29 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/anvi
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 50
+      leak-detection-threshold: 30000
+      connection-timeout: 30000
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+aws:
+  s3:
+    bucket-name: my-bucket-name
+    region: ap-northeast-2
+
+server:
+  port: 8090
+
+logging:
+  level:
+    com.ssafy.anvi.app.global.redis: DEBUG
+    com.ssafy.anvi.app.global.sse: DEBUG
